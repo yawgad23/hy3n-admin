@@ -12,6 +12,9 @@ import DriverDocumentReview from "@/components/DriverDocumentReview";
 import DriverCommissionWaiver from "@/components/DriverCommissionWaiver";
 import DriverCommissionWaiverDialog from "@/components/DriverCommissionWaiverDialog";
 import { changeDriverCommissionWaiver } from "@/lib/driverCommissionWaiver";
+import GlobalDriverCommissionWaiver from "@/components/GlobalDriverCommissionWaiver";
+import GlobalDriverCommissionWaiverDialog from "@/components/GlobalDriverCommissionWaiverDialog";
+import { changeGlobalDriverCommissionWaiver, globalCommissionWaiverDisplay, globalCommissionWaiverSettings } from "@/lib/globalDriverCommissionWaiver";
 import { driverReferenceSummary } from "@/lib/driverVerification";
 import {
   driverApprovalDisplay,
@@ -51,6 +54,10 @@ export default function Drivers() {
   const [globalFeeBypass, setGlobalFeeBypass] = useState(null);
   const [waiverChange, setWaiverChange] = useState(null);
   const waiverLock = useRef(false);
+  const [globalCommissionWaiver, setGlobalCommissionWaiver] = useState(null);
+  const [globalWaiverSupported, setGlobalWaiverSupported] = useState(false);
+  const [globalWaiverChange, setGlobalWaiverChange] = useState(null);
+  const globalWaiverLock = useRef(false);
   const [displayNow, setDisplayNow] = useState(() => Date.now());
   const [form, setForm] = useState({
     fullName: "",
@@ -64,6 +71,13 @@ export default function Drivers() {
     isTestDriver: false,
   });
 
+  const applySettings = (settings) => {
+    const global = globalCommissionWaiverSettings(settings);
+    setGlobalFeeBypass(settings.globalDriverFeeBypass || null);
+    setGlobalCommissionWaiver(global.waiver);
+    setGlobalWaiverSupported(global.supported);
+    setDisplayNow(Date.now());
+  };
   const load = async () => {
     setLoading(true);
     setError("");
@@ -73,7 +87,7 @@ export default function Drivers() {
         adminApi.settings(),
       ]);
       setDrivers(result.accounts || []);
-      setGlobalFeeBypass(settings.globalDriverFeeBypass || null);
+      applySettings(settings);
     } catch (err) {
       setError(err.message || "Drivers could not be loaded.");
     } finally {
@@ -88,11 +102,13 @@ export default function Drivers() {
       .filter((driver) => driver.driverCommissionWaiver?.active === true)
       .map((driver) => Date.parse(driver.driverCommissionWaiver.expiresAt))
       .filter((expiry) => Number.isFinite(expiry) && expiry > displayNow);
+    const global = globalCommissionWaiverDisplay(globalCommissionWaiver, displayNow);
+    if (global.active && global.expiryMs > displayNow) expiries.push(global.expiryMs);
     if (!expiries.length) return;
     const delay = Math.max(0, Math.min(...expiries) - Date.now() + 1);
     const timer = window.setTimeout(() => setDisplayNow(Date.now()), Math.min(delay, 2147483647));
     return () => window.clearTimeout(timer);
-  }, [drivers, displayNow]);
+  }, [drivers, globalCommissionWaiver, displayNow]);
 
   const filtered = useMemo(
     () =>
@@ -253,6 +269,52 @@ export default function Drivers() {
     }
   };
 
+  const refreshGlobalWaiverView = async () => {
+    const [result, settings] = await Promise.all([
+      adminApi.listAccounts("driver"),
+      adminApi.settings(),
+    ]);
+    if (!globalCommissionWaiverSettings(settings).supported) {
+      throw new Error("The refreshed settings did not confirm global waiver support.");
+    }
+    // Apply only after both reads succeed, preserving the confirmed mutation
+    // response if either read fails. Never replay the entitlement mutation.
+    setDrivers(result.accounts || []);
+    applySettings(settings);
+  };
+  const saveGlobalCommissionWaiver = async (reason) => {
+    if (!globalWaiverChange || globalWaiverLock.current || waiverLock.current || loading || busy || !globalWaiverSupported) return;
+    globalWaiverLock.current = true;
+    const { enabled } = globalWaiverChange;
+    setBusy("all-drivers-commission-waiver");
+    setError("");
+    setDecisionNotice("");
+    try {
+      const result = await changeGlobalDriverCommissionWaiver({
+        enabled,
+        reason,
+        mutate: adminApi.setAllDriversCommissionWaiver,
+        onConfirmed: (waiver) => {
+          setGlobalCommissionWaiver(waiver);
+          setGlobalWaiverSupported(true);
+          setDisplayNow(Date.now());
+          setGlobalWaiverChange(null);
+          setDecisionNotice(`All-Driver 30-day commission waiver ${enabled ? "granted" : "removed"} — confirmed by the server. Individual waivers and payments are unchanged.`);
+        },
+        refresh: refreshGlobalWaiverView,
+      });
+      if (result.refreshWarning) setError(result.refreshWarning);
+    } catch (err) {
+      setGlobalWaiverChange(null);
+      setGlobalWaiverSupported(false);
+      setError(`${err.message || "The global waiver change could not be confirmed."} The request may have succeeded despite a lost response. Settings are being checked without repeating the change; no automatic retry was made. Use Refresh Drivers before trying again.`);
+      try { applySettings(await adminApi.settings()); } catch { /* Keep the warning and last confirmed state. */ }
+    } finally {
+      globalWaiverLock.current = false;
+      setBusy("");
+    }
+  };
+
   const openAudit = async (driver) => {
     setAuditAccount(driver);
     setAuditEvents(null);
@@ -329,7 +391,7 @@ export default function Drivers() {
           </p>
         </div>
         <button
-          disabled={busy === "all-drivers-fee-bypass"}
+          disabled={loading || Boolean(busy)}
           onClick={toggleAllDriversFeeBypass}
           className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold disabled:opacity-50 ${globalFeeBypass?.active ? "border-amber-500/40 text-amber-200 hover:bg-amber-500/10" : "border-hy3n-gold/50 bg-hy3n-gold/10 text-hy3n-gold hover:bg-hy3n-gold/20"}`}
         >
@@ -341,6 +403,17 @@ export default function Drivers() {
               : "Pass fee for all Drivers today"}
         </button>
       </div>
+      <GlobalDriverCommissionWaiver
+        waiver={globalCommissionWaiver}
+        supported={globalWaiverSupported}
+        loading={loading}
+        busy={Boolean(busy) || Boolean(waiverChange || reviewing || correctionAccount || showCreate)}
+        saving={busy === "all-drivers-commission-waiver"}
+        now={displayNow}
+        onChange={(enabled) => {
+          if (!loading && !busy && globalWaiverSupported && !globalWaiverLock.current && !waiverLock.current) setGlobalWaiverChange({ enabled });
+        }}
+      />
       {decisionNotice && (
         <div
           role="status"
@@ -619,6 +692,17 @@ export default function Drivers() {
           saving={busy === `commission-waiver-${waiverChange.driver.userId}`}
           onClose={() => { if (!waiverLock.current) setWaiverChange(null); }}
           onSave={saveCommissionWaiver}
+        />
+      )}
+      {globalWaiverChange && (
+        <GlobalDriverCommissionWaiverDialog
+          key={`global-${globalWaiverChange.enabled}`}
+          waiver={globalCommissionWaiver}
+          enabled={globalWaiverChange.enabled}
+          saving={busy === "all-drivers-commission-waiver"}
+          blocked={loading || !globalWaiverSupported || Boolean(busy && busy !== "all-drivers-commission-waiver")}
+          onClose={() => { if (!globalWaiverLock.current) setGlobalWaiverChange(null); }}
+          onSave={saveGlobalCommissionWaiver}
         />
       )}
       {correctionAccount && (

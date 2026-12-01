@@ -163,7 +163,7 @@ export const adminApi = {
   },
 
   settings() {
-    return request("/api/admin/settings");
+    return request("/api/admin/settings", { cache: "no-store" });
   },
 
   updatePlatformFee(serviceType, amount) {
@@ -176,6 +176,14 @@ export const adminApi = {
   setAllDriversFeeBypass(enabled, reason = "") {
     return request("/api/admin/settings/driver-fee-bypass", {
       method: "PATCH",
+      body: JSON.stringify({ enabled, reason }),
+    });
+  },
+
+  setAllDriversCommissionWaiver(enabled, reason = "") {
+    return request("/api/admin/settings/driver-commission-waiver", {
+      method: "PATCH",
+      cache: "no-store",
       body: JSON.stringify({ enabled, reason }),
     });
   },
