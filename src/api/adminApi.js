@@ -127,6 +127,14 @@ export const adminApi = {
     });
   },
 
+  setDriverCommissionWaiver(userId, enabled, reason = "") {
+    return request(`/api/admin/drivers/${encodeURIComponent(userId)}/commission-waiver`, {
+      method: "PATCH",
+      cache: "no-store",
+      body: JSON.stringify({ enabled, reason }),
+    });
+  },
+
   removeAccount(userId, role) {
     return request(`/api/admin/accounts/${encodeURIComponent(userId)}?role=${encodeURIComponent(role)}`, {
       method: "DELETE",

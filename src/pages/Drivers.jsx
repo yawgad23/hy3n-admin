@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Car, FileText, Pencil, Plus, Search, ShieldCheck } from "lucide-react";
 import { adminApi } from "@/api/adminApi";
 import {
@@ -9,6 +9,9 @@ import AccountCorrectionDialog from "@/components/AccountCorrectionDialog";
 import AccountLifecycleActions from "@/components/AccountLifecycleActions";
 import { accountAccessLabel } from "@/lib/accountLifecycle";
 import DriverDocumentReview from "@/components/DriverDocumentReview";
+import DriverCommissionWaiver from "@/components/DriverCommissionWaiver";
+import DriverCommissionWaiverDialog from "@/components/DriverCommissionWaiverDialog";
+import { changeDriverCommissionWaiver } from "@/lib/driverCommissionWaiver";
 import { driverReferenceSummary } from "@/lib/driverVerification";
 import {
   driverApprovalDisplay,
@@ -46,6 +49,9 @@ export default function Drivers() {
   const [auditError, setAuditError] = useState("");
   const [correctionAccount, setCorrectionAccount] = useState(null);
   const [globalFeeBypass, setGlobalFeeBypass] = useState(null);
+  const [waiverChange, setWaiverChange] = useState(null);
+  const waiverLock = useRef(false);
+  const [displayNow, setDisplayNow] = useState(() => Date.now());
   const [form, setForm] = useState({
     fullName: "",
     email: "",
@@ -77,6 +83,16 @@ export default function Drivers() {
   useEffect(() => {
     load();
   }, []);
+  useEffect(() => {
+    const expiries = drivers
+      .filter((driver) => driver.driverCommissionWaiver?.active === true)
+      .map((driver) => Date.parse(driver.driverCommissionWaiver.expiresAt))
+      .filter((expiry) => Number.isFinite(expiry) && expiry > displayNow);
+    if (!expiries.length) return;
+    const delay = Math.max(0, Math.min(...expiries) - Date.now() + 1);
+    const timer = window.setTimeout(() => setDisplayNow(Date.now()), Math.min(delay, 2147483647));
+    return () => window.clearTimeout(timer);
+  }, [drivers, displayNow]);
 
   const filtered = useMemo(
     () =>
@@ -201,6 +217,42 @@ export default function Drivers() {
     );
   };
 
+  const refreshDriverAccounts = async () => {
+    const result = await adminApi.listAccounts("driver");
+    setDrivers(result.accounts || []);
+  };
+  const saveCommissionWaiver = async (reason) => {
+    if (!waiverChange || waiverLock.current) return;
+    waiverLock.current = true;
+    const { driver, enabled } = waiverChange;
+    setBusy(`commission-waiver-${driver.userId}`);
+    setError("");
+    try {
+      const result = await changeDriverCommissionWaiver({
+        userId: driver.userId,
+        enabled,
+        reason: enabled ? reason : "",
+        mutate: adminApi.setDriverCommissionWaiver,
+        onConfirmed: (account) => {
+          setDrivers((current) => current.map((item) => item.userId === account.userId ? account : item));
+          setDecisionNotice(`${account.fullName || "Driver"}: ${enabled ? "30-day commission waiver granted" : "30-day commission waiver removed"} — confirmed by the server.`);
+          setWaiverChange(null);
+        },
+        refresh: refreshDriverAccounts,
+      });
+      if (result.refreshWarning) setError(result.refreshWarning);
+    } catch (err) {
+      // A lost response might follow a successful write. Read the authority,
+      // never blindly replay or extend a financial entitlement mutation.
+      setWaiverChange(null);
+      setError(`${err.message || "The waiver change could not be confirmed."} Refresh this Driver before trying again; no automatic retry was made.`);
+      try { await refreshDriverAccounts(); } catch { /* Preserve the warning and the last confirmed view. */ }
+    } finally {
+      waiverLock.current = false;
+      setBusy("");
+    }
+  };
+
   const openAudit = async (driver) => {
     setAuditAccount(driver);
     setAuditEvents(null);
@@ -243,12 +295,15 @@ export default function Drivers() {
             documents, then approve or reject the application.
           </p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-hy3n-gold px-4 py-2.5 text-sm font-semibold text-black hover:bg-hy3n-gold/90"
-        >
-          <Plus size={16} /> Register Driver
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={loading || Boolean(busy)} onClick={load} className="rounded-xl border border-hy3n-border px-4 py-2.5 text-sm text-white hover:bg-white/5 disabled:opacity-50">Refresh Drivers</button>
+          <button
+            onClick={() => setShowCreate(true)}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-hy3n-gold px-4 py-2.5 text-sm font-semibold text-black hover:bg-hy3n-gold/90"
+          >
+            <Plus size={16} /> Register Driver
+          </button>
+        </div>
       </div>
       <div className="rounded-2xl border border-hy3n-green/30 bg-hy3n-green/10 p-4 text-sm text-muted-foreground">
         <span className="font-semibold text-hy3n-green">
@@ -468,6 +523,12 @@ export default function Drivers() {
                     </p>
                   )}
                 </div>
+                <DriverCommissionWaiver
+                  driver={driver}
+                  now={displayNow}
+                  busy={Boolean(busy)}
+                  onChange={(account, enabled) => setWaiverChange({ driver: account, enabled })}
+                />
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button
                     onClick={() => openReview(driver)}
@@ -548,6 +609,16 @@ export default function Drivers() {
           initialAction={reviewAction}
           onClose={() => setReviewing(null)}
           onDecision={decisionConfirmed}
+        />
+      )}
+      {waiverChange && (
+        <DriverCommissionWaiverDialog
+          key={`${waiverChange.driver.userId}-${waiverChange.enabled}`}
+          driver={waiverChange.driver}
+          enabled={waiverChange.enabled}
+          saving={busy === `commission-waiver-${waiverChange.driver.userId}`}
+          onClose={() => { if (!waiverLock.current) setWaiverChange(null); }}
+          onSave={saveCommissionWaiver}
         />
       )}
       {correctionAccount && (
