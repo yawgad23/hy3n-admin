@@ -203,6 +203,14 @@ export const adminApi = {
     return request("/api/admin/access");
   },
 
+  createAdministrator({ name, email, phone, password }) {
+    return request("/api/admin/administrators", {
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({ name, email: email.trim().toLowerCase(), phone, password }),
+    });
+  },
+
   updateAdministratorAccess(email, payload) {
     return request(`/api/admin/access/${encodeURIComponent(email)}`, {
       method: "PUT",
